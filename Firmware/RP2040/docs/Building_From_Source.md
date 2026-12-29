@@ -251,6 +251,8 @@ Useful options:
 | `-DOGXM_FIXED_DRIVER=STEAM` | Lock one output mode (also `XINPUT`, `PS3`, `WII`, `GAMECUBE`, `N64`, …) |
 | `-DOGXM_FIXED_DRIVER_ALLOW_COMBOS=ON` | Keep combos even when fixed |
 | `-DMAX_GAMEPADS=1` | Gamepad count (multi-pad limits apply; see README) |
+| `-DOGXM_BT_SEARCH_ONLY_WHEN_IDLE=ON` | Bluetooth: search for new controllers only while none is connected (default `OFF`) |
+| `-DOGXM_BOOTSEL_PAIRING=ON` | Pico W / Pico 2 W: hold BOOTSEL 2 s to pair one more controller within 60 s (default `OFF`) |
 | `-DOGXM_SWITCH2_HID_RAW_LOG=ON` | Debug-only Switch 2 Pro HID hex dumps |
 
 Artifacts appear under the build directory (e.g. `Firmware/RP2040/build/` or `scripts/build/` when using the script).

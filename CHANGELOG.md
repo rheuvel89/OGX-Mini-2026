@@ -3,6 +3,16 @@
 Features and fixes added in this fork. For the latest firmware improvements (PS3, XInput, latency, **SteamOS / Bazzite (STEAM mode — DualSense emulation + touchpad mouse)**, **Pico W Bluetooth / DS4 Classic BT**, **Xbox Series BLE disconnect reboot**, **Switch 2 Pro + Joy-Con 2 BLE**, **Steam Controller 2026 (Triton) BLE**, **DualShock 3 USB→BT auto-pair (`0xF5`)**, **Waveshare RP2350-USB-A wired host fixes (Switch Pro, PS3, Xbox 360 receiver, Razer Atrox XBO)**, **PS3 / PS4 motion passthrough**, etc.), see [Firmware/RP2040/docs/IMPROVEMENTS.md](Firmware/RP2040/docs/IMPROVEMENTS.md).
 
 ---
+### Switch Pro output: up to four controllers on one adapter
+
+- **Multi-controller Switch output:** with `MAX_GAMEPADS` 2–4, Switch mode exposes one Pro Controller HID interface per slot (endpoints `0x81+n` / `0x01+n`). Each interface keeps its own USB handshake, subcommand, IMU and HD rumble state, and reports its own MAC (base address + slot number, stable across restarts). Rumble goes back to the matching pad. With `MAX_GAMEPADS=1` the descriptor and MAC are unchanged.
+- **`OGXM_BT_SEARCH_ONLY_WHEN_IDLE`** (default `OFF`): no Bluetooth search while any controller is connected, so free slots do not cost input latency. Paired controllers still reconnect.
+- **`OGXM_BOOTSEL_PAIRING`** (default `OFF`, Pico W / Pico 2 W): hold BOOTSEL 2 s to open a pairing window of up to 60 s for one more controller, with a full search including Classic inquiry. It closes when a new controller is ready, when every slot is in use, or on timeout; it does not open when every slot is in use. BOOTSEL is read from RAM under `flash_safe_execute` every 100 ms.
+- **BTstack:** L2CAP channels scale with `MAX_GAMEPADS` (two per Classic HID controller plus SDP while pairing); the previous 6 covered two controllers.
+- **Tested** on a Switch 1 with a Pico W and `MAX_GAMEPADS=4`: DualShock 4 and DualSense controllers paired one after another with BOOTSEL, all usable at once.
+- **Files:** `Switch/Switch.cpp`, `Switch/Switch.h`, `Descriptors/SwitchProDevice.h`, `Bluepad32/Bluepad32.cpp`, `Bluepad32/Bluepad32.h`, `Bluepad32/ScanPolicy.h`, `OGXMini/Board/PicoW.cpp`, `btstack_config.h`, `CMakeLists.txt`.
+
+---
 ### Switch 2 Pro Controller output mode (SWITCH2)
 
 - New output mode **SWITCH2**: the adapter enumerates as a **Switch 2 Pro Controller** (`057E:2069`) and answers the console's vendor bulk command channel (init, flash reads, pairing, features). Ported from [GP2040-CE](https://github.com/OpenStickCommunity/GP2040-CE) `Switch2ProDriver` (MIT). Pairing identity (BT address, device key, serial) is derived from the Pico unique board ID, so it is stable across reboots.

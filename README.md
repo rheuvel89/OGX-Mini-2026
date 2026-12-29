@@ -60,13 +60,13 @@ Unofficial clones, random AliExpress spin-offs, or homebrew PCBs that only “lo
 ## Supported platforms
 - Original Xbox
 - Playstation 3
-- Nintendo Switch 1 & 2 (docked) — **Switch Pro Controller** emulation over USB
+- Nintendo Switch 1 & 2 (docked) — **Switch Pro Controller** emulation over USB; up to **four controllers on one adapter** with a multi-controller build (see [Switch with several controllers](#switch-with-several-controllers-pico-w--pico-2-w))
 - XInput (Xbox 360, UsbdSecPatch no longer required)
 - Playstation Classic
 - DInput
 - **SteamOS / Bazzite** — Linux desktop / Steam Deck (desktop mode): **DualSense** USB gamepad + **touchpad → HID mouse** (see [SteamOS / Bazzite output mode](Firmware/RP2040/docs/SteamOS_Bazzite_Output_Mode.md))
 - **PS3 / PS4 motion** — Sixaxis / accelerometer passthrough from DS4, DualSense, Switch Pro, and Wii Remote for use with **authentication dongles** (e.g. Brook). **PS4 mode is not native PS4 console output** — licensed PS4 auth is not supported by this firmware (see [PS3 / PS4 motion controls](Firmware/RP2040/docs/PS3_PS4_Motion_Controls.md))
-- Wii U (GameCube Adapter) — **only output mode tested and supported for multi-controller builds** (`MAX_GAMEPADS` > 1; see [Multi-controller builds](#multi-controller-builds-max_gamepads--1))
+- Wii U (GameCube Adapter) — tested and supported for multi-controller builds, like Switch Pro (`MAX_GAMEPADS` > 1; see [Multi-controller builds](#multi-controller-builds-max_gamepads--1))
 - **Wii (Wiimote)** — Pico W / Pico 2 W only; build with `-DOGXM_FIXED_DRIVER=WII`. See [Wii Mode Guide](Firmware/RP2040/docs/Wii_Mode_Guide.md).
 - **PlayStation 1 & 2** — GPIO output to a console controller cable. **Intended use:** **Pico W** or **Pico 2 W** + Bluetooth pad, wired to a PS1/PS2 controller cable plugged into the console (wireless adapter). **USB-A / wired USB host input on those boards does not work in these builds and is out of scope.** See [GPIO pinouts](Firmware/RP2040/docs/GPIO_Output_Pinout_and_Mappings.md).
 - **Dreamcast** — GPIO output over Maple Bus to a console controller cable. **Intended use:** **Pico W** or **Pico 2 W** + Bluetooth pad, wired to a Dreamcast controller cable. **USB-A / wired USB host input does not work in these builds and is out of scope.**
@@ -237,6 +237,8 @@ Highlights:
 
 - **XInput / Xbox 360 — stock stick feel (#38)** — In **XInput mode**, default (non–WebApp-customized) sticks get a milder 360-like deadzone/curve so Series pads are less twitchy. Details: [IMPROVEMENTS — stock stick feel](Firmware/RP2040/docs/IMPROVEMENTS.md#xinput--xbox-360--stock-stick-feel).
 
+- **Switch mode — up to four controllers on one adapter** — Multi-controller builds (`MAX_GAMEPADS` 2–4) expose one Pro Controller per slot. On Pico W / Pico 2 W, hold **BOOTSEL** for 2 s to pair each additional controller, and with `OGXM_BT_SEARCH_ONLY_WHEN_IDLE` there is no Bluetooth search while controllers are connected. See [Switch with several controllers](#switch-with-several-controllers-pico-w--pico-2-w).
+
 - **Switch mode — HD rumble to input pads** — Console HD rumble is decoded and forwarded to Bluetooth/USB input pads (DualSense, Xbox, etc.). Details: [IMPROVEMENTS — Switch HD rumble](Firmware/RP2040/docs/IMPROVEMENTS.md#switch-mode--hd-rumble-passthrough).
 
 - **Pico W / Pico 2 W / RP2354 — USB resume restores BT pairing** — After console USB standby, scans restart without unplugging the dongle. Details: [IMPROVEMENTS — USB resume pairing](Firmware/RP2040/docs/IMPROVEMENTS.md#pico-w--pico-2-w--rp2354-bt--usb-resume-restores-pairing-scans).
@@ -313,12 +315,46 @@ CMake option **`-DMAX_GAMEPADS=2`** (or **3** / **4**) builds firmware that can 
 
 | Status | Output mode |
 |--------|-------------|
-| **Tested and supported** | **Wii U (GameCube Adapter)** — use **Start + Left Bumper + D-Pad Down**, or a fixed build with Wii U output. This is the **only** mode maintainer testing has confirmed for multi-controller use. |
-| **Not supported** | **All other output modes** (XInput, Original Xbox, Switch Pro, PS3, PS4, SteamOS / Bazzite, DInput, PS Classic, GPIO modes, Web App, etc.) |
+| **Tested and supported** | **Wii U (GameCube Adapter)** — use **Start + Left Bumper + D-Pad Down**, or a fixed build with Wii U output. |
+| **Tested and supported** | **Switch Pro** — one Pro Controller per slot, each with its own MAC. Tested on a Switch 1 with a Pico W and four slots (DualShock 4 and DualSense over Bluetooth). See [Switch with several controllers](#switch-with-several-controllers-pico-w--pico-2-w). |
+| **Not supported** | **All other output modes** (XInput, Original Xbox, PS3, PS4, SteamOS / Bazzite, DInput, PS Classic, GPIO modes, Web App, etc.) |
 
 A multi-pad build may still **compile** with other modes available in the combo list, but those modes are **not tested**, **not intended** for more than one controller at a time, and **not supported** for multi-player setups. Bugs, missing players, wrong port assignment, or console rejection are expected if you use them that way.
 
-**Recommendation:** Use **`-DMAX_GAMEPADS=1`** (default) unless you specifically need a Wii U GameCube Adapter multi-player adapter. For Xbox 360 local multiplayer, use one OGX-Mini per player, each adapter receives its own per-device XSM3/USB identity. See **Two adapters on Xbox 360** and **Two adapters on other consoles** under [Features new to this fork](#features-new-to-this-fork).
+**Recommendation:** Use **`-DMAX_GAMEPADS=1`** (default) unless you specifically need a Wii U GameCube Adapter or Switch multi-player adapter. For Xbox 360 local multiplayer, use one OGX-Mini per player, each adapter receives its own per-device XSM3/USB identity. See **Two adapters on Xbox 360** and **Two adapters on other consoles** under [Features new to this fork](#features-new-to-this-fork).
+
+#### Switch with several controllers (Pico W / Pico 2 W)
+
+A multi-controller build with Switch output appears to the console as one wired **Pro Controller per slot** on a single USB port. Each slot has its own MAC address, player number, rumble and motion. Build it with a fixed Switch output and two Bluetooth options:
+
+```
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOGXM_BOARD=PI_PICOW \
+  -DOGXM_FIXED_DRIVER=SWITCH -DMAX_GAMEPADS=4 \
+  -DOGXM_BT_SEARCH_ONLY_WHEN_IDLE=ON -DOGXM_BOOTSEL_PAIRING=ON
+cmake --build build
+```
+
+| Option | Effect |
+|--------|--------|
+| `MAX_GAMEPADS=2`…`4` | Number of controllers (slots). The console always sees this many Pro Controllers, including slots without a pad. |
+| `OGXM_BT_SEARCH_ONLY_WHEN_IDLE=ON` | The adapter only searches for new controllers while no controller is connected. The search shares the one radio with the connected pads and makes them lag; with this option a build with free slots is as responsive as a full one. Controllers that were paired before still reconnect with their home button. |
+| `OGXM_BOOTSEL_PAIRING=ON` | Holding **BOOTSEL** for about 2 seconds opens a **pairing window** of up to 60 seconds for one more controller. |
+
+**Pairing several controllers:**
+
+1. Pair the first controller the normal way (for example **Share + PS** on a DualShock 4, **Create + PS** on a DualSense). While the adapter searches, the LED blinks fast; when the controller is connected, the LED is solid.
+2. Hold **BOOTSEL** for about 2 seconds. The LED blinks fast again: the adapter is searching.
+3. Put the next controller in pairing mode. When it is connected, the window closes and the LED is solid again.
+4. Repeat for each further controller until every slot is in use. With every slot in use, holding BOOTSEL does nothing.
+
+The window also closes after 60 seconds without a new controller. A controller that was already connected and reconnects during the window does not count as the new one. Paired controllers are remembered: next time each one reconnects with its home button, without BOOTSEL.
+
+**Notes:**
+
+- During the pairing window, controllers that are already connected may stutter or disconnect, because PlayStation and other Bluetooth Classic controllers can only be found with an inquiry that competes for the radio. They reconnect with their home button.
+- All controllers share the Pico W's single radio, so each sends fewer updates per second as more are connected.
+- If a game picks an unused slot as player 1, reassign the controllers under **Controllers → Change Grip/Order**.
+- With one controller (`MAX_GAMEPADS=1`) the USB descriptor and MAC address are unchanged from earlier versions.
 
 You'll need the tools listed in [Building_From_Source.md](Firmware/RP2040/docs/Building_From_Source.md). CMake scripts patch Bluepad32 and BTStack and initialize selected git submodules; clone with `--recursive` (or `git submodule update --init --recursive`) and install Pico SDK **2.1.0** before the first build.
 
