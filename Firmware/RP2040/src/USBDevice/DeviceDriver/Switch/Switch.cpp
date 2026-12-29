@@ -41,28 +41,31 @@ void SwitchDevice::initialize()
 		.xfer_cb = hidd_xfer_cb,
 		.sof = NULL
 	};
-	switch_report_.batteryConnection = 0x81;
-	std::memset(report_.data(), 0, report_.size());
-	std::memset(pending_output_.data(), 0, pending_output_.size());
-	std::memset(report_81_.data(), 0, report_81_.size());
-	has_pending_81_ = false;
-	OGXM_LOG("Switch: device init (Pro Controller emulation)\n");
+	for (uint8_t i = 0; i < PORT_COUNT; ++i)
+	{
+		Port& port = ports_[i];
+		port = Port{};
+		port.switch_report.batteryConnection = 0x81;
+		port.addr = BASE_ADDR;
+		port.addr[5] = static_cast<uint8_t>(BASE_ADDR[5] + i);
+	}
+	OGXM_LOG("Switch: device init (%u Pro Controller interface(s))\n", (unsigned)PORT_COUNT);
 }
 
-void SwitchDevice::set_timer()
+void SwitchDevice::set_timer(Port& port)
 {
-	if (timestamp_ms_ == 0)
+	if (port.timestamp_ms == 0)
 	{
-		timestamp_ms_ = to_ms_since_boot(get_absolute_time());
-		report_[0] = 0x00;
+		port.timestamp_ms = to_ms_since_boot(get_absolute_time());
+		port.report[0] = 0x00;
 		return;
 	}
 	uint32_t now = to_ms_since_boot(get_absolute_time());
-	uint32_t delta = now - timestamp_ms_;
+	uint32_t delta = now - port.timestamp_ms;
 	uint32_t ticks = static_cast<uint32_t>(delta * 4u);
-	timer_ = (timer_ + static_cast<uint8_t>(ticks)) & 0xFF;
-	report_[0] = timer_;
-	timestamp_ms_ = now;
+	port.timer = (port.timer + static_cast<uint8_t>(ticks)) & 0xFF;
+	port.report[0] = port.timer;
+	port.timestamp_ms = now;
 }
 
 void SwitchDevice::gamepad_to_switch_report(const Gamepad::PadIn& gp_in, SwitchPro::SwitchReport& out)
@@ -129,37 +132,37 @@ void SwitchDevice::gamepad_to_switch_report(const Gamepad::PadIn& gp_in, SwitchP
 	out.r[2] = static_cast<uint8_t>(ry >> 4);
 }
 
-void SwitchDevice::build_standard_report(const SwitchPro::SwitchReport& sw)
+void SwitchDevice::build_standard_report(Port& port)
 {
-	std::memset(report_.data(), 0, report_.size());
-	set_timer();
-	std::memcpy(report_.data() + 1, &sw, sizeof(SwitchPro::SwitchReport));
-	if (vibration_enabled_)
+	std::memset(port.report.data(), 0, port.report.size());
+	set_timer(port);
+	std::memcpy(port.report.data() + 1, &port.switch_report, sizeof(SwitchPro::SwitchReport));
+	if (port.vibration_enabled)
 	{
-		vibration_idx_ = (vibration_idx_ + 1) % 4;
-		vibration_report_ = VIB_OPTS[vibration_idx_];
+		port.vibration_idx = (port.vibration_idx + 1) % 4;
+		port.vibration_report = VIB_OPTS[port.vibration_idx];
 	}
-	report_[11] = vibration_report_;
+	port.report[11] = port.vibration_report;
 	/* IMU in bytes 12-47, three 12-byte samples (accel xyz, gyro xyz). The pad state only
 	 * updates once per report, so the same sample is repeated. */
-	if (imu_enabled_ && imu_valid_)
+	if (port.imu_enabled && port.imu_valid)
 	{
 		for (int i = 0; i < 3; ++i)
-			std::memcpy(report_.data() + 12 + i * sizeof(imu_sample_), &imu_sample_, sizeof(imu_sample_));
+			std::memcpy(port.report.data() + 12 + i * sizeof(port.imu_sample), &port.imu_sample, sizeof(port.imu_sample));
 	}
 }
 
-void SwitchDevice::build_subcommand_reply(const SwitchPro::SwitchReport& sw)
+void SwitchDevice::build_subcommand_reply(Port& port)
 {
-	std::memset(report_.data(), 0, report_.size());
-	set_timer();
-	std::memcpy(report_.data() + 1, &sw, sizeof(SwitchPro::SwitchReport));
-	report_[11] = vibration_report_;
+	std::memset(port.report.data(), 0, port.report.size());
+	set_timer(port);
+	std::memcpy(port.report.data() + 1, &port.switch_report, sizeof(SwitchPro::SwitchReport));
+	port.report[11] = port.vibration_report;
 	// Reply data starts at byte 12 in payload (timer=0, SwitchReport=1-10, vib=11, reply=12+)
-	uint8_t* r = report_.data() + 12;
+	uint8_t* r = port.report.data() + 12;
 
 	// Subcommand at byte 10 of host output report (retro-pico-switch layout)
-	uint8_t sub = pending_output_[10];
+	uint8_t sub = port.pending_output[10];
 	OGXM_LOG("Switch: replying to subcmd=0x%02x\n", (unsigned)sub);
 	switch (sub)
 	{
@@ -168,7 +171,7 @@ void SwitchDevice::build_subcommand_reply(const SwitchPro::SwitchReport& sw)
 			break;
 		case SwitchPro::SUBCMD_DEVICE_INFO:
 			r[0] = 0x82; r[1] = 0x02; r[2] = 0x03; r[3] = 0x48; r[4] = 0x03; r[5] = 0x02;
-			std::memcpy(r + 6, addr_.data(), 6);
+			std::memcpy(r + 6, port.addr.data(), 6);
 			r[12] = 0x01; r[13] = 0x01;
 			break;
 		case SwitchPro::SUBCMD_SHIPMENT:
@@ -182,16 +185,16 @@ void SwitchDevice::build_subcommand_reply(const SwitchPro::SwitchReport& sw)
 			break;
 		case SwitchPro::SUBCMD_IMU:
 			r[0] = 0x80; r[1] = 0x40;
-			imu_enabled_ = pending_output_[11] != 0;  // host enables / disables the IMU
+			port.imu_enabled = port.pending_output[11] != 0;  // host enables / disables the IMU
 			break;
 		case SwitchPro::SUBCMD_IMU_SENS:
 			r[0] = 0x80; r[1] = 0x41;
 			break;
 		case SwitchPro::SUBCMD_VIBRATION:
 			r[0] = 0x80; r[1] = 0x48;
-			vibration_enabled_ = true;
-			vibration_idx_ = 0;
-			vibration_report_ = VIB_OPTS[0];
+			port.vibration_enabled = true;
+			port.vibration_idx = 0;
+			port.vibration_report = VIB_OPTS[0];
 			break;
 		case SwitchPro::SUBCMD_SET_PLAYER:
 			r[0] = 0x80; r[1] = 0x30;
@@ -207,9 +210,9 @@ void SwitchDevice::build_subcommand_reply(const SwitchPro::SwitchReport& sw)
 		case SwitchPro::SUBCMD_SPI_READ:
 		{
 			r[0] = 0x90; r[1] = 0x10;
-			uint8_t addr_lo = pending_output_[11];
-			uint8_t addr_hi = pending_output_[12];
-			uint8_t read_len = pending_output_[15];
+			uint8_t addr_lo = port.pending_output[11];
+			uint8_t addr_hi = port.pending_output[12];
+			uint8_t read_len = port.pending_output[15];
 			r[2] = addr_lo; r[3] = addr_hi; r[6] = read_len;
 			if (addr_hi == 0x60 && addr_lo == 0x00)
 				std::memset(r + 7, 0xFF, 16);
@@ -257,7 +260,7 @@ void SwitchDevice::build_subcommand_reply(const SwitchPro::SwitchReport& sw)
 	}
 }
 
-void SwitchDevice::parse_host_rumble(uint8_t report_id, uint8_t const* buffer, uint16_t bufsize)
+void SwitchDevice::parse_host_rumble(Port& port, uint8_t report_id, uint8_t const* buffer, uint16_t bufsize)
 {
 	const uint8_t* motor_l = nullptr;
 	const uint8_t* motor_r = nullptr;
@@ -277,56 +280,59 @@ void SwitchDevice::parse_host_rumble(uint8_t report_id, uint8_t const* buffer, u
 	else
 		return;
 
-	const uint8_t left = rumble_dec_l_.apply(motor_l);
-	const uint8_t right = rumble_dec_r_.apply(motor_r);
-	if (left == rumble_l_ && right == rumble_r_)
+	const uint8_t left = port.rumble_dec_l.apply(motor_l);
+	const uint8_t right = port.rumble_dec_r.apply(motor_r);
+	if (left == port.rumble_l && right == port.rumble_r)
 		return;
-	rumble_l_ = left;
-	rumble_r_ = right;
-	rumble_dirty_ = true;
+	port.rumble_l = left;
+	port.rumble_r = right;
+	port.rumble_dirty = true;
 }
 
 void SwitchDevice::process(const uint8_t idx, Gamepad& gamepad)
 {
-	(void)idx;
-	if (rumble_dirty_)
+	Port* const p = port_for(idx);
+	if (!p)
+		return;
+	Port& port = *p;
+	if (port.rumble_dirty)
 	{
 		Gamepad::PadOut gp_out;
-		gp_out.rumble_l = rumble_l_;
-		gp_out.rumble_r = rumble_r_;
+		gp_out.rumble_l = port.rumble_l;
+		gp_out.rumble_r = port.rumble_r;
 		gamepad.set_pad_out(gp_out);
-		rumble_dirty_ = false;
+		port.rumble_dirty = false;
 	}
 
 	// Always read latest state and build report so get_report_cb and IN pushes both see current state (minimal latency).
 	Gamepad::PadIn gp_in = gamepad.get_pad_in();
-	gamepad_to_switch_report(gp_in, switch_report_);
-	imu_valid_ = switch_imu::to_switch_sample(gp_in, imu_sample_);
+	gamepad_to_switch_report(gp_in, port.switch_report);
+	port.imu_valid = switch_imu::to_switch_sample(gp_in, port.imu_sample);
 
-	bool is_subcommand = has_pending_output_;
-	if (has_pending_output_)
-		build_subcommand_reply(switch_report_);
+	bool is_subcommand = port.has_pending_output;
+	if (port.has_pending_output)
+		build_subcommand_reply(port);
 	else
-		build_standard_report(switch_report_);
+		build_standard_report(port);
 
 	if (tud_suspended())
 		tud_remote_wakeup();
 
 	// USB init: host reads 0x81 from interrupt IN after sending 0x80 0x01/0x02/ etc. Push it first.
-	if (has_pending_81_ && tud_hid_n_ready(0))
+	if (port.has_pending_81 && tud_hid_n_ready(idx))
 	{
-		tud_hid_n_report(0, SwitchPro::REPORT_ID_USB_INIT, report_81_.data() + 1, 63);
-		has_pending_81_ = false;
+		tud_hid_n_report(idx, SwitchPro::REPORT_ID_USB_INIT, port.report_81.data() + 1, 63);
+		port.has_pending_81 = false;
 		return;
 	}
 
-	if (tud_hid_n_ready(0))
+	if (tud_hid_n_ready(idx))
 	{
-		tud_hid_n_report(0, is_subcommand ? SwitchPro::REPORT_ID_SUBCMD : SwitchPro::REPORT_ID_STANDARD, report_.data(), 63);
+		tud_hid_n_report(idx, is_subcommand ? SwitchPro::REPORT_ID_SUBCMD : SwitchPro::REPORT_ID_STANDARD, port.report.data(), 63);
 		if (is_subcommand)
 		{
-			has_pending_output_ = false;
-			std::memset(pending_output_.data(), 0, pending_output_.size());
+			port.has_pending_output = false;
+			std::memset(port.pending_output.data(), 0, port.pending_output.size());
 		}
 	}
 	else if (is_subcommand)
@@ -335,7 +341,10 @@ void SwitchDevice::process(const uint8_t idx, Gamepad& gamepad)
 
 uint16_t SwitchDevice::get_report_cb(uint8_t itf, uint8_t report_id, hid_report_type_t report_type, uint8_t* buffer, uint16_t reqlen)
 {
-	(void)itf;
+	Port* const p = port_for(itf);
+	if (!p)
+		return 0;
+	Port& port = *p;
 	// Log init and subcommand report requests (standard 0x30 polling is very frequent)
 	if (report_id == SwitchPro::REPORT_ID_USB_INIT)
 		OGXM_LOG("Switch: get_report id=0x81 (USB init) reqlen=%u\n", (unsigned)reqlen);
@@ -349,11 +358,11 @@ uint16_t SwitchDevice::get_report_cb(uint8_t itf, uint8_t report_id, hid_report_
 	// Report ID 0x81: USB init handshake reply (MAC, handshake, timeout ack)
 	if (report_id == SwitchPro::REPORT_ID_USB_INIT)
 	{
-		if (!has_pending_81_ || reqlen < 2)
+		if (!port.has_pending_81 || reqlen < 2)
 			return 0;
 		uint16_t copy_len = reqlen < SwitchPro::USB_INIT_REPORT_SIZE ? reqlen : SwitchPro::USB_INIT_REPORT_SIZE;
-		std::memcpy(buffer, report_81_.data(), copy_len);
-		has_pending_81_ = false;
+		std::memcpy(buffer, port.report_81.data(), copy_len);
+		port.has_pending_81 = false;
 		return copy_len;
 	}
 	if (report_id != SwitchPro::REPORT_ID_STANDARD && report_id != SwitchPro::REPORT_ID_SUBCMD)
@@ -367,13 +376,16 @@ uint16_t SwitchDevice::get_report_cb(uint8_t itf, uint8_t report_id, hid_report_
 		return 0;
 	}
 	buffer[0] = report_id;
-	std::memcpy(buffer + 1, report_.data(), 63);
+	std::memcpy(buffer + 1, port.report.data(), 63);
 	return SwitchPro::REPORT_SIZE;
 }
 
 void SwitchDevice::set_report_cb(uint8_t itf, uint8_t report_id, hid_report_type_t report_type, uint8_t const* buffer, uint16_t bufsize)
 {
-	(void)itf;
+	Port* const p = port_for(itf);
+	if (!p)
+		return;
+	Port& port = *p;
 	(void)report_type;
 	OGXM_LOG("Switch: set_report id=0x%02x type=%u len=%u\n", (unsigned)report_id, (unsigned)report_type, (unsigned)bufsize);
 	if (bufsize > 12)
@@ -382,31 +394,31 @@ void SwitchDevice::set_report_cb(uint8_t itf, uint8_t report_id, hid_report_type
 	OGXM_LOG_HEX(buffer, bufsize > 64 ? 64 : bufsize);
 	if (bufsize > SwitchPro::REPORT_SIZE)
 		bufsize = SwitchPro::REPORT_SIZE;
-	std::memcpy(pending_output_.data(), buffer, bufsize);
+	std::memcpy(port.pending_output.data(), buffer, bufsize);
 
-	parse_host_rumble(report_id, buffer, bufsize);
+	parse_host_rumble(port, report_id, buffer, bufsize);
 
 	// USB init: 2-byte reports [0x80, subtype] require reply on report ID 0x81 (Chromium / Switch console).
 	if (bufsize >= 2 && buffer[0] == 0x80)
 	{
 		uint8_t subtype = buffer[1];
-		std::memset(report_81_.data(), 0, report_81_.size());
-		report_81_[0] = SwitchPro::REPORT_ID_USB_INIT;
-		report_81_[1] = subtype;
+		std::memset(port.report_81.data(), 0, port.report_81.size());
+		port.report_81[0] = SwitchPro::REPORT_ID_USB_INIT;
+		port.report_81[1] = subtype;
 		if (subtype == 0x01) // Request MAC: subtype, padding, device_type (0x03 = Pro), mac[6]
 		{
-			report_81_[2] = 0x00;
-			report_81_[3] = 0x03; // kUsbDeviceTypeProController
-			std::memcpy(report_81_.data() + 4, addr_.data(), 6);
+			port.report_81[2] = 0x00;
+			port.report_81[3] = 0x03; // kUsbDeviceTypeProController
+			std::memcpy(port.report_81.data() + 4, port.addr.data(), 6);
 		}
-		has_pending_81_ = true;
+		port.has_pending_81 = true;
 	}
 	/* Subcommand reply only for rumble+subcmd reports — not rumble-only 0x10 (often 64-byte padded). */
 	else if (bufsize >= 11)
 	{
 		const uint8_t cmd = (buffer[0] != 0) ? buffer[0] : report_id;
 		if (is_subcommand_output_cmd(cmd))
-			has_pending_output_ = true;
+			port.has_pending_output = true;
 	}
 }
 

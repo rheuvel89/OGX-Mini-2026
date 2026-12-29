@@ -8,6 +8,11 @@
 #include <hardware/gpio.h>
 #include <pico/multicore.h>
 #include <pico/time.h>
+#if defined(OGXM_BOOTSEL_PAIRING) && OGXM_BOOTSEL_PAIRING
+#include <pico/flash.h>
+#include <hardware/structs/ioqspi.h>
+#include <hardware/structs/sio.h>
+#endif
 #include "tusb.h"
 #include "bsp/board_api.h"
 
@@ -425,12 +430,72 @@ void core1_task_wii_usb_host() {
 }
 #endif
 
+#if defined(OGXM_BOOTSEL_PAIRING) && OGXM_BOOTSEL_PAIRING
+/* BOOTSEL shares the flash chip-select: reading it floats CS, so nothing may run from flash
+ * meanwhile. flash_safe_execute parks Core1 (the BT core, a lockout victim) and masks
+ * interrupts here; the read itself runs from RAM and takes a few tens of microseconds. */
+static void __no_inline_not_in_flash_func(read_bootsel_cb)(void* param)
+{
+    constexpr uint kCsPinIndex = 1;
+    hw_write_masked(&ioqspi_hw->io[kCsPinIndex].ctrl,
+                    GPIO_OVERRIDE_LOW << IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_LSB,
+                    IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_BITS);
+    for (int i = 0; i < 1000; ++i)
+        __asm volatile("nop");  // let CS settle; inline, so nothing is fetched from flash
+#if PICO_RP2040
+    const bool pressed = (sio_hw->gpio_hi_in & (1u << kCsPinIndex)) == 0;
+#else
+    const bool pressed = (sio_hw->gpio_hi_in & SIO_GPIO_HI_IN_QSPI_CSN_BITS) == 0;
+#endif
+    hw_write_masked(&ioqspi_hw->io[kCsPinIndex].ctrl,
+                    GPIO_OVERRIDE_NORMAL << IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_LSB,
+                    IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_BITS);
+    *static_cast<bool*>(param) = pressed;
+}
+
+/* Set once Core1 runs core1_task (the BT core) and can be parked by multicore lockout. */
+static volatile bool s_core1_lockout_ready = false;
+
+/* Hold BOOTSEL for 2 s: search for new controllers for a while (Bluepad32/ScanPolicy.h).
+ * Polled every 100 ms from the Core0 main loop; fires once per press. */
+static void bootsel_pairing_task()
+{
+    constexpr uint32_t kPollMs = 100, kHoldMs = 2000;
+    static uint32_t last_poll_ms = 0, held_since_ms = 0;
+    static bool held = false, fired = false;
+    const uint32_t now = to_ms_since_boot(get_absolute_time());
+    if (now - last_poll_ms < kPollMs)
+        return;
+    last_poll_ms = now;
+    bool pressed = false;
+    if (flash_safe_execute(read_bootsel_cb, &pressed, 10) != PICO_OK)
+        return;
+    if (!pressed) {
+        held = false;
+        fired = false;
+        return;
+    }
+    if (!held) {
+        held = true;
+        held_since_ms = now;
+    }
+    if (!fired && now - held_since_ms >= kHoldMs) {
+        fired = true;
+        OGXM_LOG("PicoW: BOOTSEL held, pairing window requested\n");
+        bluepad32::request_pairing_window();
+    }
+}
+#endif
+
 void core1_task() {
     OGXM_LOG("PicoW Core1: entry\n");
     /* Let Core0 park this core safely (multicore_lockout) before a mode switch
      * writes flash, instead of force-resetting it while it may hold a shared lock. Done here,
      * before BTstack runs, not from a BT timer. */
     multicore_lockout_victim_init();
+#if defined(OGXM_BOOTSEL_PAIRING) && OGXM_BOOTSEL_PAIRING
+    s_core1_lockout_ready = true;
+#endif
     board_api::init_bluetooth();
     OGXM_LOG("PicoW Core1: init_bluetooth done\n");
     board_api::set_led(true);
@@ -618,6 +683,11 @@ void pico_w::run() {
             device_driver->process(i, _gamepads[i]);
         }
         bluepad32::process_pending_adaptive_triggers();
+#if defined(OGXM_BOOTSEL_PAIRING) && OGXM_BOOTSEL_PAIRING
+        /* Only where Core1 runs core1_task (BT), which can be parked for the read. */
+        if (s_core1_lockout_ready)
+            bootsel_pairing_task();
+#endif
 #if defined(CONFIG_EN_USB_HOST)
         InputSlot::poll_perf_log();
 #endif

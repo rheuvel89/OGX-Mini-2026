@@ -25,42 +25,55 @@ public:
     const uint8_t* get_descriptor_device_qualifier_cb() override;
 
 private:
-    void gamepad_to_switch_report(const Gamepad::PadIn& gp_in, SwitchPro::SwitchReport& out);
-    void build_standard_report(const SwitchPro::SwitchReport& sw);
-    void build_subcommand_reply(const SwitchPro::SwitchReport& sw);
-    void set_timer();
-    /** Decode HD rumble from a console output report into rumble_l_/rumble_r_. */
-    void parse_host_rumble(uint8_t report_id, uint8_t const* buffer, uint16_t bufsize);
+	/* Everything the console negotiates per controller: one Port per HID interface. */
+	struct Port
+	{
+		std::array<uint8_t, SwitchPro::REPORT_SIZE> report{};
+		SwitchPro::SwitchReport switch_report{};
+		std::array<uint8_t, SwitchPro::REPORT_SIZE> pending_output{};
+		bool has_pending_output = false;
 
-    std::array<uint8_t, SwitchPro::REPORT_SIZE> report_{};
-    SwitchPro::SwitchReport switch_report_{};
-    std::array<uint8_t, SwitchPro::REPORT_SIZE> pending_output_{};
-    bool has_pending_output_ = false;
+		uint8_t timer = 0;
+		uint32_t timestamp_ms = 0;
+		uint8_t vibration_report = 0x00;
+		uint8_t vibration_idx = 0;
+		bool vibration_enabled = false;
+		std::array<uint8_t, 6> addr{};
 
-    uint8_t timer_ = 0;
-    uint32_t timestamp_ms_ = 0;
-    uint8_t vibration_report_ = 0x00;
-    uint8_t vibration_idx_ = 0;
-    bool vibration_enabled_ = false;
-    std::array<uint8_t, 6> addr_ = { 0x7C, 0xBB, 0x8A, 0x12, 0x34, 0x56 };
+		/* Motion for the emulated Pro Controller (sent only after the host enables the IMU with
+		 * subcommand 0x40, like the real controller). */
+		bool imu_enabled = false;
+		bool imu_valid = false;
+		switch_imu::Sample imu_sample{};
 
-    /* Motion for the emulated Pro Controller (sent only after the host enables the IMU with
-     * subcommand 0x40, like the real controller). */
-    bool imu_enabled_ = false;
-    bool imu_valid_ = false;
-    switch_imu::Sample imu_sample_{};
+		// Latest rumble decoded from host 0x01/0x10/0x11 output; applied in process().
+		// HD rumble is stateful, so each motor keeps its own decoder.
+		hd_rumble::Decoder rumble_dec_l;
+		hd_rumble::Decoder rumble_dec_r;
+		uint8_t rumble_l = 0;
+		uint8_t rumble_r = 0;
+		bool rumble_dirty = false;
 
-    // Latest rumble decoded from host 0x01/0x10/0x11 output; applied in process().
-    // HD rumble is stateful, so each motor keeps its own decoder.
-    hd_rumble::Decoder rumble_dec_l_;
-    hd_rumble::Decoder rumble_dec_r_;
-    uint8_t rumble_l_ = 0;
-    uint8_t rumble_r_ = 0;
-    bool rumble_dirty_ = false;
+		// USB init handshake: reply to 0x80 0x01 (MAC), 0x80 0x02 (handshake), 0x80 0x04/0x05 (timeout)
+		std::array<uint8_t, SwitchPro::USB_INIT_REPORT_SIZE> report_81{};
+		bool has_pending_81 = false;
+	};
 
-    // USB init handshake: reply to 0x80 0x01 (MAC), 0x80 0x02 (handshake), 0x80 0x04/0x05 (timeout)
-    std::array<uint8_t, SwitchPro::USB_INIT_REPORT_SIZE> report_81_{};
-    bool has_pending_81_ = false;
+	static constexpr uint8_t PORT_COUNT = SwitchPro::CONTROLLER_COUNT;
+	/* Base MAC; port n reports it with n added to the last byte, so with one controller the
+	 * address is unchanged and every controller keeps the same address across restarts. */
+	static constexpr std::array<uint8_t, 6> BASE_ADDR = { 0x7C, 0xBB, 0x8A, 0x12, 0x34, 0x56 };
+
+	Port* port_for(uint8_t itf) { return itf < PORT_COUNT ? &ports_[itf] : nullptr; }
+
+	void gamepad_to_switch_report(const Gamepad::PadIn& gp_in, SwitchPro::SwitchReport& out);
+	void build_standard_report(Port& port);
+	void build_subcommand_reply(Port& port);
+	void set_timer(Port& port);
+	/** Decode HD rumble from a console output report into the port's rumble_l/rumble_r. */
+	void parse_host_rumble(Port& port, uint8_t report_id, uint8_t const* buffer, uint16_t bufsize);
+
+	std::array<Port, PORT_COUNT> ports_{};
 };
 
 #endif

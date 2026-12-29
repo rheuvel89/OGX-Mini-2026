@@ -711,6 +711,72 @@ static void restart_inquiry(uint16_t min_period, uint16_t max_period)
     btstack_run_loop_add_timer(&s_inquiry_restart_timer);
 }
 
+/* Pairing window (BOOTSEL held): requested from Core0, opened and timed on the BT core. One
+ * window adds one controller: it closes when a pad whose address was not connected at the
+ * moment it opened becomes ready (a pad that dropped and reconnects does not count), when
+ * every slot is in use, or after kPairingWindowMs. With every slot in use it does not open. */
+static std::atomic<bool> s_pairing_requested{false};
+static bool s_pairing_active = false;
+static uint32_t s_pairing_until_ms = 0;
+static bd_addr_t s_pairing_known[CONFIG_BLUEPAD32_MAX_DEVICES];
+static int s_pairing_known_count = 0;
+
+void request_pairing_window()
+{
+    s_pairing_requested.store(true, std::memory_order_release);
+}
+
+/* True if this address was connected when the pairing window opened. */
+static bool pairing_window_knows(const uint8_t* addr)
+{
+    for (int i = 0; i < s_pairing_known_count; ++i)
+        if (std::memcmp(s_pairing_known[i], addr, sizeof(bd_addr_t)) == 0)
+            return true;
+    return false;
+}
+
+/* Why the open pairing window ends now, or nullptr while it stays open. */
+static const char* pairing_window_close_reason(uint32_t now, int outputs, const uint8_t* const* connected,
+                                               int connected_count)
+{
+    for (int i = 0; i < connected_count; ++i)
+        if (!pairing_window_knows(connected[i]))
+            return "controller added";
+    if (static_cast<int32_t>(now - s_pairing_until_ms) >= 0)
+        return "time over";
+    if (outputs >= static_cast<int>(MAX_GAMEPADS))
+        return "all slots in use";
+    return nullptr;
+}
+
+/* Opens a requested pairing window (remembering the pads connected at that moment) and closes a
+ * finished one. Returns true when the window opened or closed. */
+static bool update_pairing_window(uint32_t now, int outputs, const uint8_t* const* connected, int connected_count)
+{
+    bool changed = false;
+    if (s_pairing_requested.exchange(false, std::memory_order_acq_rel)) {
+        if (outputs >= static_cast<int>(MAX_GAMEPADS)) {
+            diag::event(now, "pairing window not opened: all %d slot(s) in use", outputs);
+        } else {
+            s_pairing_active = true;
+            s_pairing_until_ms = now + scan_policy::kPairingWindowMs;
+            s_pairing_known_count = 0;
+            for (int i = 0; i < connected_count; ++i)
+                std::memcpy(s_pairing_known[s_pairing_known_count++], connected[i], sizeof(bd_addr_t));
+            diag::event(now, "pairing window open (BOOTSEL)");
+            changed = true;
+        }
+    }
+    if (!s_pairing_active)
+        return changed;
+    const char* reason = pairing_window_close_reason(now, outputs, connected, connected_count);
+    if (!reason)
+        return changed;
+    s_pairing_active = false;
+    diag::event(now, "pairing window closed: %s", reason);
+    return true;
+}
+
 /* exclude_idx: a pad that is going away. force: apply again even if the state did not change
  * (on every pad change: the Joy-Con code turns the search back on by itself for a lone Joy-Con). */
 static void apply_scan_policy(int exclude_idx, bool force)
@@ -719,12 +785,15 @@ static void apply_scan_policy(int exclude_idx, bool force)
     bool used[MAX_GAMEPADS]{};
     int outputs = 0;
     bool classic = false, hogp = false;
+    const uint8_t* connected_addr[CONFIG_BLUEPAD32_MAX_DEVICES]{};
+    int connected_count = 0;
     for (int i = 0; i < CONFIG_BLUEPAD32_MAX_DEVICES; ++i) {
         if (i == exclude_idx || !bt_devices_[i].connected)
             continue;
         uni_hid_device_t* d = uni_hid_device_get_instance_for_idx(i);
         if (!d)
             continue;
+        connected_addr[connected_count++] = d->conn.btaddr;
         if (device_is_ble_hogp(d)) hogp = true;
         else if (gap_get_connection_type(d->conn.handle) == GAP_CONNECTION_ACL) classic = true;
         const int out = bp32_get_gamepad_output_idx(d);
@@ -736,6 +805,10 @@ static void apply_scan_policy(int exclude_idx, bool force)
     const bool awaiting = uni_hid_parser_switch_any_awaiting_partner();
     const uint32_t now = to_ms_since_boot(get_absolute_time());
 
+    if (update_pairing_window(now, outputs, connected_addr, connected_count))
+        force = true;
+    const bool pairing = s_pairing_active;
+
     /* How long a slot has been open with pads connected; a pad going away restarts the count. */
     static bool s_open = false;
     static uint32_t s_open_since = 0;
@@ -745,7 +818,7 @@ static void apply_scan_policy(int exclude_idx, bool force)
     if (open && !s_open)
         s_open_since = now;
     s_open = open;
-    const scan_policy::Scan want = scan_policy::decide(outputs, MAX_GAMEPADS, awaiting, open ? now - s_open_since : 0);
+    const scan_policy::Scan want = scan_policy::decide(outputs, MAX_GAMEPADS, awaiting, open ? now - s_open_since : 0, pairing);
 
     const bool off_undone = want == scan_policy::Scan::Off && uni_bt_enable_new_connections_is_enabled();
     if (want == s_scan_state && !force && !off_undone)
@@ -791,8 +864,15 @@ static void apply_scan_policy(int exclude_idx, bool force)
                 uni_bt_le_scan_stop();  // new parameters apply when the scan starts
                 if (!hogp)
                     uni_bt_le_scan_start();
-                if (classic || hogp)
+                if (pairing) {
+                    /* Pairing window: Classic pads (DS4, DualSense, Switch Pro) need the inquiry
+                     * that is otherwise kept off while a Classic pad is connected; connected pads
+                     * may stutter or drop for this while and reconnect with their home button. */
+                    if (force || previous != want)
+                        restart_inquiry(min_period, max_period);
+                } else if (classic || hogp) {
                     uni_bt_bredr_scan_stop();  // as device_ready does with a pad connected
+                }
             }
             if (previous != want)
                 diag::event(now, reduced ? "search for new controllers reduced" : "search for new controllers full");

@@ -1,6 +1,7 @@
 #ifndef _SWITCH_PRO_DEVICE_DESCRIPTORS_H_
 #define _SWITCH_PRO_DEVICE_DESCRIPTORS_H_
 
+#include "Board/Config.h"
 #include "Descriptors/SwitchPro.h"
 
 /**
@@ -20,14 +21,38 @@ namespace SwitchPro
 		0x7E, 0x05, 0x09, 0x20, 0x10, 0x02, 0x01, 0x02, 0x03, 0x01
 	};
 
+	/* One HID interface per emulated controller (MAX_GAMEPADS, 1-4). Interface n uses
+	 * endpoints 0x81+n (IN) and 0x01+n (OUT). With one controller this is byte-for-byte the
+	 * original single-interface descriptor. The console sees each interface as its own
+	 * wired Pro Controller, told apart by the MAC address each one reports. */
+	constexpr uint8_t CONTROLLER_COUNT = (MAX_GAMEPADS < 1) ? 1 : ((MAX_GAMEPADS > 4) ? 4 : MAX_GAMEPADS);
+	constexpr uint16_t CONFIGURATION_TOTAL_LENGTH = 9 + 32 * CONTROLLER_COUNT;
+
+	#define OGXM_SWITCH_PRO_INTERFACE(n) \
+		0x09, 0x04, (n), 0x00, 0x02, 0x03, 0x00, 0x00, 0x00, \
+		0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0xCB, 0x00, \
+		0x07, 0x05, (0x81 + (n)), 0x03, 0x40, 0x00, 0x08, \
+		0x07, 0x05, (0x01 + (n)), 0x03, 0x40, 0x00, 0x08
+
 	static const uint8_t CONFIGURATION_DESCRIPTOR[] =
 	{
-		0x09, 0x02, 0x29, 0x00, 0x01, 0x01, 0x00, 0xA0, 0xFA,
-		0x09, 0x04, 0x00, 0x00, 0x02, 0x03, 0x00, 0x00, 0x00,
-		0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0xCB, 0x00,
-		0x07, 0x05, 0x81, 0x03, 0x40, 0x00, 0x08,
-		0x07, 0x05, 0x01, 0x03, 0x40, 0x00, 0x08
+		0x09, 0x02, CONFIGURATION_TOTAL_LENGTH & 0xFF, CONFIGURATION_TOTAL_LENGTH >> 8,
+		CONTROLLER_COUNT, 0x01, 0x00, 0xA0, 0xFA,
+		OGXM_SWITCH_PRO_INTERFACE(0),
+#if MAX_GAMEPADS >= 2
+		OGXM_SWITCH_PRO_INTERFACE(1),
+#endif
+#if MAX_GAMEPADS >= 3
+		OGXM_SWITCH_PRO_INTERFACE(2),
+#endif
+#if MAX_GAMEPADS >= 4
+		OGXM_SWITCH_PRO_INTERFACE(3),
+#endif
 	};
+	static_assert(sizeof(CONFIGURATION_DESCRIPTOR) == CONFIGURATION_TOTAL_LENGTH,
+	              "Switch Pro configuration descriptor length");
+
+	#undef OGXM_SWITCH_PRO_INTERFACE
 
 	static const uint8_t REPORT_DESCRIPTOR[] =
 	{

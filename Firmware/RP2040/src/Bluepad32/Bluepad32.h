@@ -27,6 +27,9 @@ namespace bluepad32 {
     void on_usb_device_resume();
     /** The last controller disconnected: Core0 stores the diagnostics session, then reboots. */
     bool take_store_session_and_reboot();
+    /** Search for new controllers for a while even when others are connected (BOOTSEL held).
+     *  Safe to call from Core0; the BT run loop picks the request up on its next policy check. */
+    void request_pairing_window();
     /** Call from main loop to send deferred PS5 adaptive-trigger updates (keeps BT callback fast). */
     void process_pending_adaptive_triggers();
     /** Optional: when set, a timer in the BT run loop calls this every ~4 ms (for GPIO device modes: PS1/PS2, GameCube). Call before run_task(). */

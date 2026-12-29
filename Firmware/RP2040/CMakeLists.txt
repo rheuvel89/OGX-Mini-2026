@@ -144,6 +144,16 @@ if (MAX_GAMEPADS GREATER 4 OR MAX_GAMEPADS LESS 1)
     message(FATAL_ERROR "MAX_GAMEPADS must be between 1 and 4")
 endif()
 add_definitions(-DMAX_GAMEPADS=${MAX_GAMEPADS})
+option(OGXM_BT_SEARCH_ONLY_WHEN_IDLE
+       "Bluetooth: search for new controllers only while no controller is connected" OFF)
+if (OGXM_BT_SEARCH_ONLY_WHEN_IDLE)
+    add_definitions(-DOGXM_BT_SEARCH_ONLY_WHEN_IDLE=1)
+endif()
+option(OGXM_BOOTSEL_PAIRING
+       "Pico W / Pico 2 W: hold BOOTSEL 2 s to search for new controllers for 60 s" OFF)
+if (OGXM_BOOTSEL_PAIRING)
+    add_definitions(-DOGXM_BOOTSEL_PAIRING=1)
+endif()
 
 set(OGXM_BOARD "PI_PICO" CACHE STRING "Set board type, options can be found in src/board_config.h")
 set(FLASH_SIZE_MB 2)

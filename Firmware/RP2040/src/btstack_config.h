@@ -29,7 +29,12 @@
 #define MAX_NR_HID_HOST_CONNECTIONS 4
 #define MAX_NR_HIDS_HOSTS 4
 #define MAX_NR_HFP_CONNECTIONS 1
+/* A Classic HID pad holds two channels (control, interrupt), plus SDP while a new one pairs. */
+#if defined(MAX_GAMEPADS) && MAX_GAMEPADS > 2
+#define MAX_NR_L2CAP_CHANNELS (2 * MAX_GAMEPADS + 2)
+#else
 #define MAX_NR_L2CAP_CHANNELS 6
+#endif
 #define MAX_NR_L2CAP_SERVICES 5
 #define MAX_NR_RFCOMM_CHANNELS 1
 #define MAX_NR_RFCOMM_MULTIPLEXERS 1
