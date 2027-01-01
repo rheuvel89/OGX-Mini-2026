@@ -200,6 +200,7 @@ static constexpr uint32_t LED_SLOW_BLINK_MS = 1000;  // reduced search
 
 /* Search for new controllers while others are connected (Bluepad32/ScanPolicy.h). */
 static void apply_scan_policy(int exclude_idx, bool force = false);
+static void update_classic_links(int exclude_idx);
 static bool scan_reduced();
 /** Idle pairing health check — restarts BR/LE scan if they died during long USB suspend (e.g. 360 standby). */
 static constexpr uint32_t PAIRING_WATCHDOG_MS = 45000;
@@ -526,6 +527,7 @@ static void send_feedback_cb(btstack_timer_source *ts)
     diag::tick(now_ms);
     diag::searching(uni_bt_enable_new_connections_is_enabled());
     apply_scan_policy(-1);  // the slot-open time, and a Joy-Con pair completed after device_ready
+    update_classic_links(-1);  // pending QoS requests, the pairing window for page scan
     if (feedback_timer_set_)
 	{
         btstack_run_loop_set_timer(ts, feedback_period_ms());
@@ -775,6 +777,112 @@ static bool update_pairing_window(uint32_t now, int outputs, const uint8_t* cons
     s_pairing_active = false;
     diag::event(now, "pairing window closed: %s", reason);
     return true;
+}
+
+/* Classic links (the CYW43439 is master of every pad):
+ * - The radio polls a Classic pad only when it gets round to it, so a lone DS4 shows gaps of
+ *   60-70 ms. Asking for a 2.5 ms latency (HCI QoS Setup) keeps them around 15-30 ms.
+ * - A DualSense reports about every 1 ms and takes the other pads' airtime (a DS4 next to it
+ *   drops from ~200 to ~40 reports/s). With another Classic pad connected it goes into sniff
+ *   mode: one exchange every 7.5 ms, still faster than the Switch reads each controller (8 ms).
+ * - While a link is in sniff, page scan stalls the other pads for 100 ms and more. It is paused
+ *   then, except in the pairing window (a paired pad can reconnect), for up to a minute after a
+ *   link is lost (the pad reconnects by itself) and while a solo Joy-Con waits for its partner. */
+static constexpr uint32_t kClassicQosLatencyUs = 2500;
+static constexpr uint16_t kDualSensePacedSlots = 12;  // 7.5 ms in 0.625 ms slots
+static bool s_qos_pending[CONFIG_BLUEPAD32_MAX_DEVICES]{};
+static bool s_dualsense_paced[CONFIG_BLUEPAD32_MAX_DEVICES]{};
+static bool s_page_scan_paused = false;
+static constexpr uint32_t kReconnectWindowMs = 60000;
+static int s_reconnects_expected = 0;
+static uint32_t s_reconnect_until_ms = 0;
+
+/* A link timed out (not a pad switched off): let it page the adapter again. */
+static void expect_reconnect(uint32_t now)
+{
+    ++s_reconnects_expected;
+    s_reconnect_until_ms = now + kReconnectWindowMs;
+}
+
+static bool reconnect_window_open(uint32_t now)
+{
+    if (s_reconnects_expected > 0 && static_cast<int32_t>(s_reconnect_until_ms - now) <= 0)
+        s_reconnects_expected = 0;
+    return s_reconnects_expected > 0;
+}
+
+static const uni_hid_device_t* connected_classic_pad(int idx, int exclude_idx)
+{
+    if (idx == exclude_idx || !bt_devices_[idx].connected)
+        return nullptr;
+    const uni_hid_device_t* d = uni_hid_device_get_instance_for_idx(idx);
+    if (!d || gap_get_connection_type(d->conn.handle) != GAP_CONNECTION_ACL)
+        return nullptr;
+    return d;
+}
+
+static void send_pending_qos(int exclude_idx)
+{
+    for (int i = 0; i < CONFIG_BLUEPAD32_MAX_DEVICES; ++i) {
+        if (!s_qos_pending[i])
+            continue;
+        const uni_hid_device_t* d = connected_classic_pad(i, exclude_idx);
+        if (!d) {
+            s_qos_pending[i] = false;
+            continue;
+        }
+        if (!hci_can_send_command_packet_now())
+            return;  // next tick
+        s_qos_pending[i] = false;
+        /* Guaranteed service; the radio turns the latency into its poll interval for this pad. */
+        hci_send_cmd(&hci_qos_setup, d->conn.handle, 0, 0x02, 32000u, 0u, kClassicQosLatencyUs, 0xFFFFFFFFu);
+    }
+}
+
+static void set_dualsense_paced(int idx, const uni_hid_device_t* d, bool paced, uint32_t now)
+{
+    if (paced == s_dualsense_paced[idx])
+        return;
+    s_dualsense_paced[idx] = paced;
+    if (paced)
+        gap_sniff_mode_enter(d->conn.handle, kDualSensePacedSlots, kDualSensePacedSlots, 1, 0);
+    else
+        gap_sniff_mode_exit(d->conn.handle);
+    diag::event(now, "slot %d: DualSense %s", idx, paced ? "paced (sniff 7.5 ms)" : "no longer paced");
+}
+
+static void set_page_scan_paused(bool paused, uint32_t now)
+{
+    if (paused == s_page_scan_paused)
+        return;
+    s_page_scan_paused = paused;
+    gap_connectable_control(paused ? 0 : 1);
+    diag::event(now, "page scan %s", paused ? "paused while a DualSense is paced" : "resumed");
+}
+
+/* When a pad is ready or gone (exclude_idx) and on every feedback tick. */
+static void update_classic_links(int exclude_idx)
+{
+    const uint32_t now = to_ms_since_boot(get_absolute_time());
+    send_pending_qos(exclude_idx);
+
+    int classic = 0;
+    for (int i = 0; i < CONFIG_BLUEPAD32_MAX_DEVICES; ++i)
+        if (connected_classic_pad(i, exclude_idx))
+            ++classic;
+
+    bool any_paced = false;
+    for (int i = 0; i < CONFIG_BLUEPAD32_MAX_DEVICES; ++i) {
+        const uni_hid_device_t* d = connected_classic_pad(i, exclude_idx);
+        if (!d || d->controller_type != CONTROLLER_TYPE_PS5Controller) {
+            s_dualsense_paced[i] = false;
+            continue;
+        }
+        set_dualsense_paced(i, d, classic >= 2, now);
+        any_paced = any_paced || s_dualsense_paced[i];
+    }
+    set_page_scan_paused(any_paced && !s_pairing_active && !reconnect_window_open(now) &&
+                         !uni_hid_parser_switch_any_awaiting_partner(), now);
 }
 
 /* exclude_idx: a pad that is going away. force: apply again even if the state did not change
@@ -1128,6 +1236,7 @@ static void device_disconnected_cb(uni_hid_device_t* device) {
     }
 
     apply_scan_policy(idx, true);  // a slot is free again
+    update_classic_links(idx);
     if (any_other_connected)
         return;
 
@@ -1320,6 +1429,10 @@ static uni_error_t device_ready_cb(uni_hid_device_t* device) {
 
     /* The LED timer keeps running: check_led_cb shows the search state (solid once it stops). */
     apply_scan_policy(-1, true);  // a pad is ready
+    s_qos_pending[idx] = true;
+    if (s_reconnects_expected > 0)
+        --s_reconnects_expected;
+    update_classic_links(-1);
     if (!feedback_timer_set_) {
         feedback_timer_set_ = true;
         feedback_timer_.process = send_feedback_cb;
@@ -1825,6 +1938,16 @@ static void diag_hci_handler(uint8_t packet_type, uint16_t channel, uint8_t* pac
                     break;
             }
             break;
+        case HCI_EVENT_QOS_SETUP_COMPLETE:
+            /* Status, handle, flags, service type, token rate, peak bandwidth, latency (us). */
+            diag::event(now, "link 0x%04x: QoS status 0x%02x, latency %lu us", little_endian_read_16(packet, 3),
+                        packet[2], static_cast<unsigned long>(little_endian_read_32(packet, 15)));
+            break;
+        case HCI_EVENT_COMMAND_STATUS:
+            if (hci_event_command_status_get_command_opcode(packet) == HCI_OPCODE_HCI_QOS_SETUP &&
+                hci_event_command_status_get_status(packet) != 0)
+                diag::event(now, "QoS request refused: status 0x%02x", hci_event_command_status_get_status(packet));
+            break;
         case HCI_EVENT_MODE_CHANGE:
             if (hci_event_mode_change_get_status(packet) == 0) {
                 const uint16_t h = hci_event_mode_change_get_handle(packet);
@@ -1843,11 +1966,15 @@ static void diag_hci_handler(uint8_t packet_type, uint16_t channel, uint8_t* pac
         case GAP_EVENT_EXTENDED_ADVERTISING_REPORT:
             diag::le_adv_report();
             break;
-        case HCI_EVENT_DISCONNECTION_COMPLETE:
+        case HCI_EVENT_DISCONNECTION_COMPLETE: {
+            const uint8_t reason = hci_event_disconnection_complete_get_reason(packet);
             diag::event(now, "link 0x%04x closed, reason 0x%02x",
-                        hci_event_disconnection_complete_get_connection_handle(packet),
-                        hci_event_disconnection_complete_get_reason(packet));
+                        hci_event_disconnection_complete_get_connection_handle(packet), reason);
+            /* Not only diagnostics: a lost link reopens page scan so the pad can come back. */
+            if (reason == ERROR_CODE_CONNECTION_TIMEOUT || reason == ERROR_CODE_LMP_RESPONSE_TIMEOUT_LL_RESPONSE_TIMEOUT)
+                expect_reconnect(now);
             break;
+        }
         default:
             break;
     }

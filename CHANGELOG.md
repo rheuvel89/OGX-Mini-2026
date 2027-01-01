@@ -3,6 +3,16 @@
 Features and fixes added in this fork. For the latest firmware improvements (PS3, XInput, latency, **SteamOS / Bazzite (STEAM mode — DualSense emulation + touchpad mouse)**, **Pico W Bluetooth / DS4 Classic BT**, **Xbox Series BLE disconnect reboot**, **Switch 2 Pro + Joy-Con 2 BLE**, **Steam Controller 2026 (Triton) BLE**, **DualShock 3 USB→BT auto-pair (`0xF5`)**, **Waveshare RP2350-USB-A wired host fixes (Switch Pro, PS3, Xbox 360 receiver, Razer Atrox XBO)**, **PS3 / PS4 motion passthrough**, etc.), see [Firmware/RP2040/docs/IMPROVEMENTS.md](Firmware/RP2040/docs/IMPROVEMENTS.md).
 
 ---
+### Pico W / Pico 2 W: steadier Bluetooth Classic controllers, DualSense paced next to others
+
+- **Polling:** every Bluetooth Classic controller gets an HCI QoS request for 2.5 ms latency when it is ready, which the radio uses as its poll interval. A lone DualShock 4 went from ~170 reports/s with gaps of 60–70 ms to ~200 reports/s with gaps under 20 ms.
+- **DualSense next to other controllers:** a DualSense reports about every 1 ms over Bluetooth and took the airtime of the other pads (a DualShock 4 next to it dropped to ~40 reports/s). While another Classic controller is connected, the DualSense is put in sniff mode with a 7.5 ms interval (~133 reports/s, faster than the Switch reads each controller); it leaves sniff when it is the only Classic controller again.
+- **Page scan:** while a link is in sniff, page scan stalled the other controllers for 100 ms and more. It is paused while a DualSense is paced, except during the BOOTSEL pairing window, for up to 60 s after a link times out (reasons `0x08` / `0x22`, so the pad can reconnect by itself) and while a solo Joy-Con waits for its partner. A controller that was switched off reconnects only through the pairing window meanwhile.
+- **Diagnostics:** the event log shows the QoS result per link, the DualSense pacing and the page scan state.
+- **Tested** on a Switch 1 with a Pico W and `MAX_GAMEPADS=4`: DualShock 4 + DualSense at ~200 / ~130 reports/s with gaps under 25 ms, both as responsive as Joy-Cons (a jump pressed on both pads at once lands at the same time); two DualShock 4 controllers both ~200 reports/s with gaps under 35 ms.
+- **Files:** `Bluepad32/Bluepad32.cpp`.
+
+---
 ### Switch Pro output: up to four controllers on one adapter
 
 - **Multi-controller Switch output:** with `MAX_GAMEPADS` 2–4, Switch mode exposes one Pro Controller HID interface per slot (endpoints `0x81+n` / `0x01+n`). Each interface keeps its own USB handshake, subcommand, IMU and HD rumble state, and reports its own MAC (base address + slot number, stable across restarts). Rumble goes back to the matching pad. With `MAX_GAMEPADS=1` the descriptor and MAC are unchanged.

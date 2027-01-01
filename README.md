@@ -347,12 +347,13 @@ cmake --build build
 3. Put the next controller in pairing mode. When it is connected, the window closes and the LED is solid again.
 4. Repeat for each further controller until every slot is in use. With every slot in use, holding BOOTSEL does nothing.
 
-The window also closes after 60 seconds without a new controller. A controller that was already connected and reconnects during the window does not count as the new one. Paired controllers are remembered: next time each one reconnects with its home button, without BOOTSEL.
+The window also closes after 60 seconds without a new controller. A controller that was already connected and reconnects during the window does not count as the new one. Paired controllers are remembered: next time each one reconnects with its home button, without BOOTSEL (with a DualSense and other controllers connected, see the note on the DualSense below).
 
 **Notes:**
 
 - During the pairing window, controllers that are already connected may stutter or disconnect, because PlayStation and other Bluetooth Classic controllers can only be found with an inquiry that competes for the radio. They reconnect with their home button.
 - All controllers share the Pico W's single radio, so each sends fewer updates per second as more are connected.
+- **DualSense with other controllers:** over Bluetooth a DualSense sends about 700 reports per second and would take the radio from the other controllers. While it is connected together with another Bluetooth Classic controller, the adapter limits it to one report every 7.5 ms (more often than the Switch reads each controller) and stops listening for reconnecting controllers, which would otherwise make the others stutter. A controller you switched off then reconnects only after you hold **BOOTSEL**; a controller that lost its connection reconnects by itself for up to a minute.
 - If a game picks an unused slot as player 1, reassign the controllers under **Controllers → Change Grip/Order**.
 - With one controller (`MAX_GAMEPADS=1`) the USB descriptor and MAC address are unchanged from earlier versions.
 

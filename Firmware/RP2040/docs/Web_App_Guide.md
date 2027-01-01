@@ -39,7 +39,7 @@ With the controller connected to the adapter:
 | Signal | Bluetooth signal, when the adapter reports it |
 | Connected | Time since the controller connected |
 
-As a guide, a DualShock 4 over Bluetooth next to the adapter shows about 250 reports/s, under 1 % late and lost, and a largest gap under 30 ms. Gaps of 100 ms or more are felt as stutter in a game. High late / lost values usually come from distance, obstacles or 2.4 GHz interference (Wi-Fi, other wireless devices), a low battery, or the adapter searching for new controllers (shown above the table).
+As a guide, a DualShock 4 over Bluetooth next to the adapter shows about 200 reports/s, no lost reports and a largest gap under 30 ms. The adapter asks the radio to poll each Bluetooth Classic controller every 2.5 ms, so reports arrive on that rhythm and Late can read 30–45 % on a good link; the largest gap is what you feel. Gaps of 100 ms or more are felt as stutter in a game. High late / lost values usually come from distance, obstacles or 2.4 GHz interference (Wi-Fi, other wireless devices), a low battery, or the adapter searching for new controllers (shown above the table).
 
 ---
 
